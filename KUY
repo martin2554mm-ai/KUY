@@ -622,7 +622,7 @@ local function InitUI()
         },
 
         KeySystem = {
-            Key = { "ABANG-HUM-56" },
+            Key = { "ABANG-HUM-67" },
             Note = "I LOVE YOU",
             Thumbnail = {
                 Image = LOGO_ASSET,
