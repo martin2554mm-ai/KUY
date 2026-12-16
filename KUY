@@ -1,0 +1,851 @@
+-- ==============================================================
+-- 🌾 ABANG 👑 | HOOD FARM EDITION (v3.6 - WindUI + ปุ่มลอย LOGO)
+-- ==============================================================
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+
+local genv = (typeof(getgenv) == "function" and getgenv()) or _G
+local LOGO_ASSET = "rbxassetid://91403725911047"
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local GuiService = game:GetService("GuiService")
+local VirtualUser = game:GetService("VirtualUser")
+local CoreGui = game:GetService("CoreGui")
+
+local Camera = Workspace.CurrentCamera or Workspace:FindFirstChildOfClass("Camera")
+local function GetCamera()
+    Camera = Workspace.CurrentCamera or Camera
+    return Camera
+end
+Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(GetCamera)
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait(0.1)
+    LocalPlayer = Players.LocalPlayer
+end
+
+local Controls = nil
+pcall(function() Controls = require(ReplicatedStorage:WaitForChild("Controls", 3)) end)
+local ClientState = nil
+pcall(function() ClientState = require(ReplicatedStorage:WaitForChild("Weapons", 3):WaitForChild("ClientState", 3)) end)
+local WeaponDataTable = nil
+pcall(function() WeaponDataTable = require(ReplicatedStorage:WaitForChild("Weapons", 3):WaitForChild("WeaponData", 3)) end)
+local FarmNavModule = nil
+pcall(function() FarmNavModule = require(ReplicatedStorage:WaitForChild("HoodNPC", 3):WaitForChild("FarmNav", 3)) end)
+
+local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+
+pcall(function()
+    if typeof(hookfunction) == "function" and typeof(LocalPlayer.Kick) == "function" then
+        hookfunction(LocalPlayer.Kick, newcclosure(function() return nil end))
+    end
+    for _, fnName in ipairs({ "NetBeatCamStart", "NetBeatCamEnd" }) do
+        pcall(function() RunService:UnbindFromRenderStep(fnName) end)
+    end
+end)
+
+genv._ABANG_ID = (genv._ABANG_ID or 0) + 1
+local SCRIPT_ID = genv._ABANG_ID
+if type(genv._ABANG_CLEANUP) == "function" then
+    pcall(genv._ABANG_CLEANUP)
+end
+
+local TAP_FIRE_INTERVAL = 0.5
+
+local Hub = {
+    Running = true,
+    Connections = {},
+    HoodESP = {},
+    Settings = {
+        HoodFarm = false,
+        BruteforceLock = false,
+        AimOffsetY = 0.2,
+        BruteRadius = 200,
+        HoodFarmAutoShoot = true,
+        HoodFarmTapFire = false,
+        HoodFarmAutoLoot = true,
+        HoodFarmAutoEquip = true,
+        HoodFarmWaitOutside = true,
+        HoodFarmWaitStill = true,
+        HoodFarmRange = 120,
+        BgClarity = 60,
+        HoodESP = true,
+        InfiniteStamina = false,
+        AntiAFK = true,
+    }
+}
+
+-- ==============================================================
+-- 🛠️ HELPER & NPC DATA
+-- ==============================================================
+local LiveNpcTable = nil
+local function GetLiveNpcTable()
+    if LiveNpcTable and next(LiveNpcTable) ~= nil then return LiveNpcTable end
+    pcall(function()
+        local hoodRemote = ReplicatedStorage:FindFirstChild("HoodNPC") and ReplicatedStorage.HoodNPC:FindFirstChild("Remote")
+        if hoodRemote and typeof(getconnections) == "function" then
+            local conns = getconnections(hoodRemote.OnClientEvent)
+            if #conns > 0 and typeof(getupvalues) == "function" then
+                local u = getupvalues(conns[1].Function)
+                if u and type(u[1]) == "table" then
+                    LiveNpcTable = u[1]
+                end
+            end
+        end
+    end)
+    return LiveNpcTable
+end
+
+local function GetHoodRealtimeData(npcModel)
+    local tbl = GetLiveNpcTable()
+    if tbl then
+        for id, npc in pairs(tbl) do
+            local m = (npc.e and npc.e.model) or npc.model
+            if m == npcModel then
+                local hp = tonumber(npc.hp) or 0
+                local maxHp = tonumber(npc.maxHp) or 100
+                return hp, maxHp, (npc.state == "dead") or (hp <= 0), id
+            end
+        end
+    end
+    local hum = npcModel:FindFirstChildOfClass("Humanoid")
+    local hp = (hum and hum.Health) or 100
+    local maxHp = (hum and hum.MaxHealth) or 100
+    return hp, maxHp, hp <= 0, nil
+end
+
+local function IsEnemyNPC(model)
+    if not model or not model:IsA("Model") then return false end
+    if model.Name:find("Hood") or model.Name:find("Zombie") then return true end
+    local p = model.Parent
+    return p and (p.Name == "HoodLocal" or p.Name == "Zombies") and (model:FindFirstChild("HumanoidRootPart") ~= nil or model:FindFirstChild("Head") ~= nil)
+end
+
+local function EnsureWeaponEquipped()
+    local c = LocalPlayer.Character
+    local h = c and c:FindFirstChildOfClass("Humanoid")
+    if not h or h.Health <= 0 then return nil end
+
+    local equipped = c:FindFirstChildOfClass("Tool")
+    if equipped and equipped:GetAttribute("Ammo") ~= nil then
+        return equipped
+    end
+
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if not bp then return equipped end
+
+    for _, t in ipairs(bp:GetChildren()) do
+        if t:IsA("Tool") and t:GetAttribute("Ammo") ~= nil then
+            h:EquipTool(t)
+            task.wait(0.12)
+            return c:FindFirstChildOfClass("Tool")
+        end
+    end
+    return equipped
+end
+
+-- ==============================================================
+-- ⚡ STAMINA & ANTI-AFK
+-- ==============================================================
+Hub.Connections.Stamina = RunService.RenderStepped:Connect(function()
+    if Hub.Running and ClientState and Hub.Settings.InfiniteStamina then
+        ClientState.Stamina = ClientState.StaminaMax or 150
+        ClientState.Exhausted = false
+        ClientState.JumpCost = 0
+    end
+end)
+
+Hub.Connections.Idled = LocalPlayer.Idled:Connect(function()
+    if Hub.Running and Hub.Settings.AntiAFK then
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.zero)
+        end)
+    end
+end)
+
+task.spawn(function()
+    while Hub.Running and genv._ABANG_ID == SCRIPT_ID do
+        task.wait(120)
+        if Hub.Running and Hub.Settings.AntiAFK then
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.zero)
+            end)
+        end
+    end
+end)
+
+-- ==============================================================
+-- 👁️ HOOD NPC ESP
+-- ==============================================================
+task.spawn(function()
+    while Hub.Running and genv._ABANG_ID == SCRIPT_ID do
+        task.wait(0.12)
+        if not Hub.Settings.HoodESP then
+            for _, bb in pairs(Hub.HoodESP) do
+                if bb and bb.Enabled then bb.Enabled = false end
+            end
+            continue
+        end
+
+        pcall(function()
+            local hoodLocal = Workspace:FindFirstChild("HoodLocal")
+            if not hoodLocal then return end
+            local myHRP = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            local myPos = (myHRP and myHRP.Position) or GetCamera().CFrame.Position
+
+            for model, bb in pairs(Hub.HoodESP) do
+                if not model or not model.Parent then
+                    pcall(function() bb:Destroy() end)
+                    Hub.HoodESP[model] = nil
+                end
+            end
+
+            for _, npc in ipairs(hoodLocal:GetChildren()) do
+                if IsEnemyNPC(npc) then
+                    local head = npc:FindFirstChild("Head") or npc:FindFirstChild("HumanoidRootPart")
+                    local hp, maxHp, isDead = GetHoodRealtimeData(npc)
+                    local bb = Hub.HoodESP[npc]
+                    if not isDead and hp > 0 and head and head.Position.Y > -100 then
+                        local dist = math.floor((myPos - head.Position).Magnitude)
+                        if dist <= 300 then
+                            if not bb or not bb.Parent then
+                                bb = Instance.new("BillboardGui")
+                                bb.Name = "AbangHoodESP"
+                                bb.Adornee = head
+                                bb.Size = UDim2.new(0, 135, 0, 32)
+                                bb.StudsOffset = Vector3.new(0, 2.2, 0)
+                                bb.AlwaysOnTop = true
+
+                                local lbl = Instance.new("TextLabel", bb)
+                                lbl.Name = "Info"
+                                lbl.Size = UDim2.fromScale(1, 1)
+                                lbl.BackgroundTransparency = 1
+                                lbl.Font = Enum.Font.GothamBold
+                                lbl.TextSize = 12
+                                lbl.TextColor3 = Color3.fromRGB(255, 210, 60)
+                                lbl.TextStrokeTransparency = 0.2
+
+                                bb.Parent = head
+                                Hub.HoodESP[npc] = bb
+                            end
+                            bb.Enabled = true
+                            local lbl = bb:FindFirstChild("Info")
+                            if lbl then
+                                lbl.Text = string.format("%s [%dm] | %d HP", npc.Name, dist, math.floor(hp))
+                            end
+                        elseif bb then
+                            bb.Enabled = false
+                        end
+                    elseif bb then
+                        bb.Enabled = false
+                    end
+                end
+            end
+        end)
+    end
+end)
+
+-- ==============================================================
+-- 🌾 HOOD FARM, BRUTEFORCE LOCK & AUTO LOOT
+-- ==============================================================
+do
+    local _farmTarget, _farmTargetPart = nil, nil
+    local _farmAngErrDeg = 180
+    local _farmHoldingFire, _farmHoldingAim = false, false
+    local _farmAimReadyAt = 0
+    local _npcTrack = setmetatable({}, { __mode = "k" })
+    local _cachedBruteHeads = {}
+    local _lastBruteScan = 0
+
+    local FarmRayParams = RaycastParams.new()
+    FarmRayParams.FilterType = Enum.RaycastFilterType.Exclude
+    FarmRayParams.IgnoreWater = true
+
+    local function ReleaseFireInput()
+        if _farmHoldingFire then
+            _farmHoldingFire = false
+            if Controls and type(Controls.Press) == "function" then
+                pcall(Controls.Press, "Fire", false)
+            end
+        end
+    end
+
+    local function ReleaseFarmInputs()
+        ReleaseFireInput()
+        if _farmHoldingAim then
+            _farmHoldingAim = false
+            if Controls and type(Controls.Press) == "function" then
+                pcall(Controls.Press, "Aim", false)
+            end
+        end
+    end
+    Hub._ReleaseFarmInputs = ReleaseFarmInputs
+    Hub._ReleaseFireInput = ReleaseFireInput
+
+    local function ResetBruteCamera()
+        local cam = GetCamera()
+        if cam and cam.CameraType == Enum.CameraType.Scriptable then
+            cam.CameraType = Enum.CameraType.Custom
+        end
+    end
+    Hub._ResetBruteCamera = ResetBruteCamera
+
+    local function RefreshBruteHeads()
+        local heads = {}
+        local myChar = LocalPlayer.Character
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            if v:IsA("BasePart") and v.Name == "Head" then
+                local model = v.Parent
+                if model and model:IsA("Model") and model ~= myChar then
+                    if not Players:GetPlayerFromCharacter(model) then
+                        table.insert(heads, v)
+                    end
+                end
+            end
+        end
+        _cachedBruteHeads = heads
+    end
+
+    local function GetBruteTargetHead()
+        local cam = GetCamera()
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not cam or not hrp then return nil end
+
+        local myPos = hrp.Position
+        local vp = cam.ViewportSize
+        local center = Vector2.new(vp.X / 2, vp.Y / 2)
+        local closest, minDist = nil, math.huge
+        local radius = tonumber(Hub.Settings.BruteRadius) or 200
+        local offsetY = tonumber(Hub.Settings.AimOffsetY) or 0.2
+
+        for _, head in ipairs(_cachedBruteHeads) do
+            if head and head.Parent then
+                local pos = head.Position + Vector3.new(0, offsetY, 0)
+                local dist3D = (pos - myPos).Magnitude
+                if dist3D <= radius then
+                    local sp, onScreen = cam:WorldToViewportPoint(pos)
+                    if onScreen and sp.Z > 0 then
+                        local distScreen = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                        if distScreen < minDist then
+                            minDist = distScreen
+                            closest = head
+                        end
+                    end
+                end
+            end
+        end
+        return closest
+    end
+
+    local function CanRunHoodFarm()
+        if not (Hub.Running and Hub.Settings.HoodFarm) then return false end
+        if (GuiService and GuiService.MenuIsOpen) or UserInputService:GetFocusedTextBox() then return false end
+
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hum or hum.Health <= 0 or not hrp then return false end
+
+        if char:GetAttribute("Downed") or char:GetAttribute("InSafeZone") or char:GetAttribute("SpawnShield") or LocalPlayer:GetAttribute("InCarGarage") then
+            return false
+        end
+        if ClientState and (ClientState.CursorFree or ClientState.CaseRolling or ClientState.Rolling or ClientState.Spectating) then
+            return false
+        end
+        return true
+    end
+
+    local function GetAimPart(npc)
+        if not npc then return nil end
+        return npc:FindFirstChild("UpperTorso")
+            or npc:FindFirstChild("Torso")
+            or npc:FindFirstChild("HumanoidRootPart")
+            or npc:FindFirstChild("Head")
+    end
+
+    local function IsPartVisible(targetPart, targetNpc, ignoreList)
+        if not (targetPart and targetNpc) then return false end
+        local cam = GetCamera()
+        local origin = cam and cam.CFrame.Position
+        if not origin then return false end
+        local delta = targetPart.Position - origin
+        if delta.Magnitude < 0.2 then return true end
+
+        FarmRayParams.FilterDescendantsInstances = ignoreList
+        for _ = 1, 3 do
+            local res = Workspace:Raycast(origin, delta, FarmRayParams)
+            if not res then return true end
+            if res.Instance:IsDescendantOf(targetNpc) then return true end
+            if (not res.Instance.CanCollide) and res.Instance.Transparency >= 0.95 then
+                table.insert(ignoreList, res.Instance)
+                FarmRayParams.FilterDescendantsInstances = ignoreList
+            else
+                return false
+            end
+        end
+        return false
+    end
+
+    local function FindBestHoodTarget()
+        local hoodFolder = Workspace:FindFirstChild("HoodLocal")
+        local myHRP = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if not hoodFolder or not myHRP then return nil, nil end
+
+        local cam = GetCamera()
+        local camPos = cam and cam.CFrame.Position or myHRP.Position
+        local camLook = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+        local maxRange = math.clamp(tonumber(Hub.Settings.HoodFarmRange) or 120, 30, 175)
+        local waitOutside = Hub.Settings.HoodFarmWaitOutside ~= false
+        local waitStill = Hub.Settings.HoodFarmWaitStill ~= false
+        local now = os.clock()
+
+        local candidates = {}
+        for _, npc in ipairs(hoodFolder:GetChildren()) do
+            if npc:IsA("Model") then
+                local hp, _, isDead, rtId = GetHoodRealtimeData(npc)
+                local root = (not isDead and hp > 0 and npc:GetAttribute("Dead") ~= true)
+                    and (npc:FindFirstChild("UpperTorso") or npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head"))
+                if root and root:IsA("BasePart") and root.Position.Y > -500 then
+                    local pos = root.Position
+                    local rec = _npcTrack[npc]
+                    if (not rec) or (rec.id ~= rtId) or ((pos - rec.lastPos).Magnitude > 6) then
+                        rec = { id = rtId, lastPos = pos, anchorPos = pos, stillSince = now }
+                        _npcTrack[npc] = rec
+                    end
+                    local spd = root.AssemblyLinearVelocity.Magnitude
+                    if (pos - rec.anchorPos).Magnitude > 0.65 or spd > 1.2 then
+                        rec.anchorPos = pos
+                        rec.stillSince = now
+                    end
+                    rec.lastPos = pos
+
+                    local inBuilding = FarmNavModule and type(FarmNavModule.InBuilding) == "function" and FarmNavModule.InBuilding(pos) == true
+                    if (not waitOutside or not inBuilding) and (not waitStill or (spd <= 1.2 and (now - rec.stillSince) >= 0.4)) then
+                        local dist = (pos - myHRP.Position).Magnitude
+                        if dist <= maxRange then
+                            local dir = pos - camPos
+                            local angPenalty = dir.Magnitude > 0.01 and (math.deg(math.acos(math.clamp(camLook:Dot(dir.Unit), -1, 1))) * 0.35) or 0
+                            table.insert(candidates, { npc = npc, score = dist + angPenalty + (npc == _farmTarget and -14 or 0) })
+                        end
+                    end
+                end
+            end
+        end
+
+        table.sort(candidates, function(a, b) return a.score < b.score end)
+
+        local ignore = { cam, hoodFolder }
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p.Character then table.insert(ignore, p.Character) end
+        end
+
+        for _, c in ipairs(candidates) do
+            local part = GetAimPart(c.npc)
+            if part and IsPartVisible(part, c.npc, ignore) then
+                return c.npc, part
+            end
+        end
+        return nil, nil
+    end
+
+    pcall(function() RunService:UnbindFromRenderStep("AbangHoodAim") end)
+
+    Hub.Connections.BruteLock = RunService.Heartbeat:Connect(function()
+        if not Hub.Running then return end
+        local now = os.clock()
+        if now - _lastBruteScan > 1 then
+            RefreshBruteHeads()
+            _lastBruteScan = now
+        end
+
+        if not Hub.Settings.BruteforceLock then
+            return
+        end
+
+        local targetHead = GetBruteTargetHead()
+        if not targetHead then
+            _farmAngErrDeg = 180
+            return
+        end
+
+        _farmTarget = targetHead.Parent
+        _farmTargetPart = targetHead
+
+        local cam = GetCamera()
+        if not cam then return end
+
+        if cam.CameraType ~= Enum.CameraType.Scriptable then
+            cam.CameraType = Enum.CameraType.Scriptable
+        end
+
+        local headPos = targetHead.Position + Vector3.new(0, tonumber(Hub.Settings.AimOffsetY) or 0.2, 0)
+        local camPos = cam.CFrame.Position
+        cam.CFrame = CFrame.new(camPos, headPos)
+
+        local delta = headPos - camPos
+        if delta.Magnitude > 0.05 then
+            _farmAngErrDeg = math.deg(math.acos(math.clamp(cam.CFrame.LookVector:Dot(delta.Unit), -1, 1)))
+        else
+            _farmAngErrDeg = 0
+        end
+    end)
+
+    task.spawn(function()
+        local lastLoot, lastReload, lastTapShot = 0, 0, 0
+        while Hub.Running and genv._ABANG_ID == SCRIPT_ID do
+            if CanRunHoodFarm() then
+                local cfg = Hub.Settings
+                if cfg.HoodFarmAutoLoot and ClientState and type(ClientState.HoodLootNear) == "function" and type(ClientState.HoodLootNow) == "function" then
+                    local ok, near = pcall(ClientState.HoodLootNear)
+                    if ok and near ~= nil and (os.clock() - lastLoot) >= 0.4 then
+                        lastLoot = os.clock()
+                        pcall(ClientState.HoodLootNow)
+                    end
+                end
+
+                local npc, part = nil, nil
+                if cfg.BruteforceLock then
+                    local bHead = GetBruteTargetHead()
+                    if bHead then
+                        npc = bHead.Parent
+                        part = bHead
+                    end
+                else
+                    npc, part = FindBestHoodTarget()
+                end
+                _farmTarget, _farmTargetPart = npc, part
+
+                if npc and part then
+                    local char = LocalPlayer.Character
+                    local tool = char and char:FindFirstChildOfClass("Tool")
+                    if (not tool or tool:GetAttribute("Ammo") == nil) and cfg.HoodFarmAutoEquip then
+                        tool = EnsureWeaponEquipped()
+                    end
+
+                    if cfg.HoodFarmAutoShoot and tool and Controls and type(Controls.Press) == "function" then
+                        local ammo = tonumber(tool:GetAttribute("Ammo")) or 0
+                        if ammo <= 0 then
+                            ReleaseFireInput()
+                            if (ClientState and not ClientState.Reloading) and (os.clock() - lastReload) >= 0.5 then
+                                lastReload = os.clock()
+                                pcall(Controls.Press, "Reload", true)
+                                task.delay(0.05, function() pcall(Controls.Press, "Reload", false) end)
+                            end
+                        elseif not (ClientState and ClientState.Reloading) then
+                            if not _farmHoldingAim then
+                                _farmHoldingAim = true
+                                _farmAimReadyAt = os.clock() + 0.06
+                                pcall(Controls.Press, "Aim", true)
+                            end
+                            local aimReady = (not cfg.BruteforceLock) or _farmAngErrDeg <= 6.5
+                            if aimReady and os.clock() >= _farmAimReadyAt then
+                                local nowClock = os.clock()
+                                if cfg.HoodFarmTapFire then
+                                    ReleaseFireInput()
+                                    if (nowClock - lastTapShot) >= TAP_FIRE_INTERVAL then
+                                        lastTapShot = nowClock
+                                        pcall(Controls.Press, "Fire", true)
+                                        task.delay(0.04, function()
+                                            pcall(Controls.Press, "Fire", false)
+                                        end)
+                                    end
+                                else
+                                    local wName = tool:GetAttribute("Weapon") or tool.Name
+                                    local fInfo = WeaponDataTable and WeaponDataTable[wName] and WeaponDataTable[wName].Fire
+                                    local mode = (fInfo and fInfo.Mode) or "Auto"
+                                    if mode == "Auto" then
+                                        if not _farmHoldingFire then
+                                            _farmHoldingFire = true
+                                            pcall(Controls.Press, "Fire", true)
+                                        end
+                                    elseif (nowClock - lastTapShot) >= math.max(60 / math.max((fInfo and tonumber(fInfo.RPM)) or 550, 60), 0.15) then
+                                        lastTapShot = nowClock
+                                        pcall(Controls.Press, "Fire", true)
+                                        task.delay(0.045, function() pcall(Controls.Press, "Fire", false) end)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                else
+                    ReleaseFarmInputs()
+                end
+            else
+                if not Hub.Settings.BruteforceLock then
+                    _farmTarget, _farmTargetPart = nil, nil
+                    _farmAngErrDeg = 180
+                end
+                ReleaseFarmInputs()
+            end
+            task.wait(0.04)
+        end
+        ReleaseFarmInputs()
+    end)
+end
+
+-- ==============================================================
+-- 🎨 WINDUI + ปุ่มลอย LOGO
+-- ==============================================================
+local function InitUI()
+    local Window = WindUI:CreateWindow({
+        Title = "ABANG HUM56",
+        Icon = "door-open",
+        Author = "by AB HUM56",
+        Folder = "ABANG HUM56",
+
+        Size = UDim2.fromOffset(580, 460),
+        MinSize = Vector2.new(560, 350),
+        MaxSize = Vector2.new(850, 560),
+        ToggleKey = Enum.KeyCode.LeftShift,
+        Transparent = true,
+        Theme = "Dark",
+        Resizable = true,
+        SideBarWidth = 200,
+        BackgroundImageTransparency = 0.42,
+        HideSearchBar = true,
+        ScrollBarEnabled = false,
+
+        User = {
+            Enabled = true,
+            Anonymous = true,
+            Callback = function()
+                print("clicked")
+            end,
+        },
+
+        KeySystem = {
+            Key = { "ABANG-HUM-56" },
+            Note = "I LOVE YOU",
+            Thumbnail = {
+                Image = LOGO_ASSET,
+                Title = "Thumbnail",
+            },
+            URL = "https://discord.gg/unfilteredx",
+            SaveKey = true,
+        },
+    })
+
+    -- ปิดปุ่มเปิด/ปิด default ของ WindUI
+    pcall(function() Window:EditOpenButton({ Enabled = false }) end)
+
+    -- ==========================================================
+    -- ปุ่มลอย LOGO (แทนปุ่ม default)
+    -- ==========================================================
+    local ScreenGui = Instance.new("ScreenGui")
+    local ToggleBtn = Instance.new("ImageButton")
+
+    ScreenGui.Name = "WindUI_Toggle"
+    ScreenGui.ResetOnSpawn = false
+    ScreenGui.Parent = CoreGui
+
+    ToggleBtn.Size = UDim2.new(0, 50, 0, 50)
+    ToggleBtn.Position = UDim2.new(0, 20, 0.5, -25)
+    ToggleBtn.BackgroundTransparency = 1
+    ToggleBtn.Image = "rbxassetid://91403725911047"
+    ToggleBtn.Active = true
+    ToggleBtn.Draggable = true
+    ToggleBtn.Parent = ScreenGui
+
+    local opened = true
+
+    local function toggle()
+        opened = not opened
+        if Window.UI then
+            Window.UI.Enabled = opened
+        else
+            Window:Toggle()
+        end
+    end
+
+    ToggleBtn.MouseButton1Click:Connect(function()
+        ToggleBtn:TweenSize(
+            UDim2.new(0, 56, 0, 56),
+            Enum.EasingDirection.Out,
+            Enum.EasingStyle.Quad,
+            0.12,
+            true,
+            function()
+                ToggleBtn:TweenSize(
+                    UDim2.new(0, 50, 0, 50),
+                    Enum.EasingDirection.Out,
+                    Enum.EasingStyle.Quad,
+                    0.12,
+                    true
+                )
+            end
+        )
+        toggle()
+    end)
+
+    UserInputService.InputBegan:Connect(function(input, gp)
+        if gp then return end
+        if input.KeyCode == Enum.KeyCode.G then
+            pcall(function() Window:Toggle() end)
+        end
+    end)
+
+    -- ==========================================================
+    -- 🌾 TAB: ฟาร์มบอท
+    -- ==========================================================
+    local FarmTab = Window:Tab({ Title = "ฟาร์มบอท", Icon = "crosshair" })
+
+    FarmTab:Toggle({
+        Title = "เปิดออโต้ฟาร์มบอท",
+        Default = false,
+        Callback = function(v)
+            Hub.Settings.HoodFarm = v
+            if not v and Hub._ReleaseFarmInputs then Hub._ReleaseFarmInputs() end
+        end,
+    })
+
+    FarmTab:Toggle({
+        Title = "Bruteforce Lock (ล็อคหัว)",
+        Default = false,
+        Callback = function(v)
+            Hub.Settings.BruteforceLock = v
+            if not v and Hub._ResetBruteCamera then Hub._ResetBruteCamera() end
+        end,
+    })
+
+    FarmTab:Toggle({
+        Title = "ยิงอัตโนมัติ",
+        Default = true,
+        Callback = function(v)
+            Hub.Settings.HoodFarmAutoShoot = v
+            if not v and Hub._ReleaseFireInput then Hub._ReleaseFireInput() end
+        end,
+    })
+
+    FarmTab:Toggle({
+        Title = "ยิงทีละนัด (0.5วิ/นัด)",
+        Default = false,
+        Callback = function(v)
+            Hub.Settings.HoodFarmTapFire = v
+            if v and Hub._ReleaseFireInput then Hub._ReleaseFireInput() end
+        end,
+    })
+
+    FarmTab:Toggle({
+        Title = "เก็บศพอัตโนมัติ",
+        Default = true,
+        Callback = function(v) Hub.Settings.HoodFarmAutoLoot = v end,
+    })
+
+    FarmTab:Toggle({
+        Title = "หยิบปืนอัตโนมัติ",
+        Default = true,
+        Callback = function(v) Hub.Settings.HoodFarmAutoEquip = v end,
+    })
+
+    FarmTab:Toggle({
+        Title = "รอออกนอกอาคาร",
+        Default = true,
+        Callback = function(v) Hub.Settings.HoodFarmWaitOutside = v end,
+    })
+
+    FarmTab:Toggle({
+        Title = "รอหยุดนิ่งก่อนยิง",
+        Default = true,
+        Callback = function(v) Hub.Settings.HoodFarmWaitStill = v end,
+    })
+
+    FarmTab:Toggle({
+        Title = "มองทะลุบอท (ESP)",
+        Default = true,
+        Callback = function(v) Hub.Settings.HoodESP = v end,
+    })
+
+    FarmTab:Slider({
+        Title = "ระยะบอท",
+        Min = 40,
+        Max = 165,
+        Default = 120,
+        Step = 5,
+        Callback = function(v) Hub.Settings.HoodFarmRange = v end,
+    })
+
+    FarmTab:Slider({
+        Title = "ระยะล็อคหัว (Radius)",
+        Min = 50,
+        Max = 500,
+        Default = Hub.Settings.BruteRadius,
+        Step = 25,
+        Callback = function(v) Hub.Settings.BruteRadius = v end,
+    })
+
+    FarmTab:Slider({
+        Title = "จุดเล็งแกน Y",
+        Min = -0.5,
+        Max = 1,
+        Default = Hub.Settings.AimOffsetY,
+        Step = 0.05,
+        Callback = function(v)
+            Hub.Settings.AimOffsetY = math.floor(v * 100 + 0.5) / 100
+        end,
+    })
+
+    FarmTab:Button({
+        Title = "ฝากเงินสดเข้า ATM",
+        Callback = function()
+            local money = tonumber(LocalPlayer:GetAttribute("Money")) or 0
+            if money > 0 and Remotes and Remotes:FindFirstChild("ATM") then
+                pcall(function() Remotes.ATM:InvokeServer("Deposit", money) end)
+            end
+        end,
+    })
+
+    -- ==========================================================
+    -- ⚙️ TAB: ทั่วไป
+    -- ==========================================================
+    local MiscTab = Window:Tab({ Title = "ทั่วไป", Icon = "settings" })
+
+    MiscTab:Toggle({
+        Title = "สเตมิน่าไม่จำกัด",
+        Default = false,
+        Callback = function(v) Hub.Settings.InfiniteStamina = v end,
+    })
+
+    MiscTab:Toggle({
+        Title = "กันหลุด (Anti-AFK)",
+        Default = true,
+        Callback = function(v) Hub.Settings.AntiAFK = v end,
+    })
+
+    MiscTab:Button({
+        Title = "ปิดสคริปต์ทั้งหมด",
+        Callback = function()
+            if type(genv._ABANG_CLEANUP) == "function" then
+                genv._ABANG_CLEANUP()
+            end
+        end,
+    })
+
+    Hub.ToggleGui = ScreenGui
+    Hub.WindWindow = Window
+end
+
+-- ==============================================================
+-- 🧹 CLEANUP & INIT
+-- ==============================================================
+genv._ABANG_CLEANUP = function()
+    Hub.Running = false
+    if Hub._ReleaseFarmInputs then pcall(Hub._ReleaseFarmInputs) end
+    if Hub._ResetBruteCamera then pcall(Hub._ResetBruteCamera) end
+    pcall(function() RunService:UnbindFromRenderStep("AbangHoodAim") end)
+    for _, c in pairs(Hub.Connections) do pcall(function() c:Disconnect() end) end
+    for _, bb in pairs(Hub.HoodESP) do pcall(function() bb:Destroy() end) end
+    table.clear(Hub.HoodESP)
+    if Hub.ScreenGui then pcall(function() Hub.ScreenGui:Destroy() end) end
+    if Hub.ToggleGui then pcall(function() Hub.ToggleGui:Destroy() end) end
+    if Hub.WindWindow then pcall(function() Hub.WindWindow:Destroy() end) end
+end
+
+InitUI()
